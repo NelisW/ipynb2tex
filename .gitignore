@@ -10,3 +10,9 @@ test2LaTeX.synctex
 test2LaTeX.toc
 /.ipynb_checkpoints
 /revision.tex
+__pycache__/
+.pytest_cache/
+/tests/_out/
+/build/
+*.egg-info/
+/tests
