@@ -15,4 +15,3 @@ __pycache__/
 /tests/_out/
 /build/
 *.egg-info/
-/tests

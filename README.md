@@ -8,9 +8,9 @@ ipynb2tex
 ### What it does
 
 1. **Runs the notebook** (optional, `--execute`), so that every figure and table exists.
-2. **Writes the chapter files.** One file per top-level `#` heading: `tex/c03.tex`, `tex/c04.tex`, and so on. The code listings go to a last appendix chapter. These files are overwritten on every run: change the notebook, never the chapter files.
+2. **Writes the chapter files.** The text before the first `#` heading becomes Chapter 1, `tex/c01.tex`, which ends with the Document structure section. Then one file per top-level `#` heading: `tex/c03.tex`, `tex/c04.tex`, and so on (`tex/c02.tex` is Referenced Documents, from the template). The code listings go to a last appendix chapter. These files are overwritten on every run: change the notebook, never the chapter files.
 3. **Writes the output images** to `pic/`.
-4. **Writes the root document** (optional, `--root`), once. The root comes from the house-style template's `report.tex`, filled in from the notebook's preamble cell. After that, the root is yours: `nb2tex.py` never overwrites it.
+4. **Writes the root document** (optional, `--root`), once. The root comes from the house-style template's `report.tex`, filled in from the notebook's preamble cell. After that, the root is yours: `nb2tex.py` never rewrites it. On every run, it only keeps the root's `\include{tex/cNN}` lines in step with the chapter files it writes: it adds new ones, removes those of chapters that are gone, and puts them in order. If the root still has a Chapter 1 of its own, that is removed, because `tex/c01.tex` replaces it.
 5. **Builds the PDF** (optional, `--build`): pdflatex, biber, pdflatex, pdflatex.
 
 Anything it cannot convert, or had to guess, gets a `% TODO:` comment in the output, and the run ends with a list of notes. Nothing is dropped silently.
@@ -46,7 +46,7 @@ nb2tex NOTEBOOK [options]
 | `--execute` | off | Run all cells first, in the notebook folder. The `.ipynb` file is not changed. |
 | `--kernel NAME` | the notebook's kernel | Kernel for `--execute`. |
 | `--timeout S` | 1800 | Seconds a cell may run, for `--execute`. |
-| `--root` | off | Write the root document `ROOTDIR/NOTEBOOK.tex`, if it does not exist yet. |
+| `--root` | off | Write the root document `ROOTDIR/NOTEBOOK.tex`, if it does not exist yet. Needs the template folder only then. |
 | `--template DIR` | `NB2TEX_TEMPLATE` | The house-style template folder, for `--root`. |
 | `--build` | off | Build the PDF from the root document. |
 
@@ -76,7 +76,7 @@ nb2tex detectNVIPM.ipynb --execute --build
 
 `--root` uses these lines: the `\documentclass` line, every `\Doc...` field, and the `\addbibresource` lines (paths relative to the notebook). It also finds `abbrev.tex` and `definitions.tex` next to the first `.bib` file. Other lines are copied into the root before `\begin{document}`, with a note. The preamble ends at a `\begin{document}` line, if there is one. Raw cells after it are front matter, which the house-style root already has: they are not exported.
 
-**Headings.** Each `#` heading starts a chapter, each `##` a section, and so on. Do not number headings: LaTeX numbers them. A `#` heading starting with "Appendix" becomes an appendix.
+**Headings.** Each `#` heading starts a chapter, each `##` a section, and so on. Do not number headings: LaTeX numbers them. A `#` heading starting with "Appendix" becomes an appendix. Text before the first `#` heading goes to Chapter 1, `\chapter{Overview}` with the label `chap:overview`.
 
 **Text.** Write Markdown as Jupyter shows it. LaTeX written in a markdown cell passes through unchanged: `\ref{}`, `\cite{}`, `\ac{}`, `\begin{...}` blocks, `\clearpage`. Refer to figures and tables as `Figure~\ref{fig:Name}` and `Table~\ref{tab:Name}`.
 
@@ -110,7 +110,9 @@ nb2tex detectNVIPM.ipynb --execute --build
 - `fig-width` is a fraction of the text width; in Quarto it is in inches.
 - Unknown options, labels without a known prefix, and lines that are not valid YAML are reported, and ignored.
 
-The cell metadata of `ipnb2tex.py` still works: `figureCaption`, `tableCaption` and `listingCaption`, with the fields `caption`, `label`, `width`, `angle`, `fontsize` and `outputCaption`. Where a cell has both, the `#|` value wins for that setting, and the metadata gives the rest. Markdown cells cannot have `#|` lines: give a markdown table its caption with `tableCaption` metadata.
+The cell metadata of `ipnb2tex.py` still works: `figureCaption`, `tableCaption` and `listingCaption`, with the fields `caption`, `label`, `width`, `angle`, `fontsize` and `outputCaption`. Where a cell has both, the `#|` value wins for that setting, and the metadata gives the rest. A markdown cell can also have `#|` lines, for its tables (`tbl-cap`, `tbl-label`, `tbl-fontsize`). They must be the first lines of the cell, and `nb2tex.py` removes them from the text. With more than one table in the cell, give a list with one entry per table, in order. This is not Quarto: Quarto reads `#|` only in code cells.
+
+If the text just before a table ends with `:`, `nb2tex.py` adds `(Table~\ref{...})` to it, unless the text already refers to that table.
 
 **The first comment line** of a code cell (the second line after a `%%` cell magic; `#|` lines do not count) decides what happens to the listing:
 
@@ -129,9 +131,9 @@ The outputs are exported in all four cases. With `--code inline` the listings st
 
 ### House-style rules the output follows
 
-Chapter files start with the mode line and hold no preamble. Figures are `[tb]` floats with the caption below the image; tables are `[tbh]` floats with the caption above, `\tmh` headers, `L`/`C` columns summing to 0.87 of the text width, and `longtable` above 25 rows. Inline code is `\lstinline` in text, `\Verb` in table cells and `\texttt` in headings and captions; `\verb` written in a markdown cell becomes `\lstinline`. Labels use the prefixes `sec:`, `fig:`, `tab:`, `eq:` and `code:`. A floated table gets a reference in the sentence before it, if that sentence ends with a colon. LaTeX that the author wrote (raw cells, LaTeX blocks in markdown) passes through unchanged; where it defines macros, loads packages or holds a table without house-style columns, a TODO says so.
+Chapter files start with the mode line and hold no preamble. Figures are `[tb]` floats with the caption below the image; tables are `[tbh]` floats with the caption above, `\tmh` headers, `L`/`C` columns summing to 0.87 of the text width, and `longtable` above 25 rows. Code listings, fenced blocks in markdown cells and the text of cell outputs are listings in `\tiny`. Inline code is `\lstinline` in text, `\Verb` in table cells and `\texttt` in headings and captions; `\verb` written in a markdown cell becomes `\lstinline`. Labels use the prefixes `sec:`, `fig:`, `tab:`, `eq:` and `code:`. A floated table gets a reference in the sentence before it, if that sentence ends with a colon. LaTeX that the author wrote (raw cells, LaTeX blocks in markdown) passes through unchanged; where it defines macros, loads packages or holds a table without house-style columns, a TODO says so.
 
-What the script cannot do: write good captions, summaries or prose. The root's "Document structure" section is filled from the chapter titles, with a TODO; spelling is not changed.
+What the script cannot do: write good captions, summaries or prose. The Document structure section at the end of `tex/c01.tex` is filled from the chapter titles, with a TODO, unless the text before the first `#` heading ends with its own `## Document structure` section; spelling is not changed.
 
 ### Tests
 

@@ -1,0 +1,7 @@
+nbformat>=5
+markdown-it-py>=2
+mdit-py-plugins>=0.4
+pyyaml
+nbclient
+ipykernel
+pytest

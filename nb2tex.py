@@ -2,10 +2,12 @@
 """Convert a Jupyter notebook to house-style LaTeX chapter files.
 
 nb2tex.py is the successor of ipnb2tex.py. It writes body-only chapter files
-(one per top-level `#` heading, numbered from Chapter 3) and the images taken
-from the cell outputs. With --root it also writes the root document once, from
-the house-style template's report.tex and the notebook's leading raw cells;
-with --execute it runs the notebook first and with --build it runs pdflatex.
+(tex/c01.tex for the text before the first `#` heading, then one per top-level
+`#` heading, numbered from Chapter 3) and the images taken from the cell
+outputs. With --root it also writes the root document once, from the
+house-style template's report.tex and the notebook's leading raw cells. On every
+run it keeps the root's \\include lines in step with the chapter files. With
+--execute it runs the notebook first and with --build it runs pdflatex.
 
 Usage:
     python nb2tex.py NOTEBOOK [--rootdir DIR] [--outdir DIR] [--picdir DIR]
@@ -275,6 +277,10 @@ def latex_segments(source):
     return out
 
 
+# code listings, fenced blocks in markdown and the text of cell outputs are set in \tiny
+TINY = r'basicstyle=\ttfamily\tiny'
+
+
 def lstlisting_block(body, opts=''):
     """An lstlisting block. listings cannot read UTF-8 under pdflatex, so runs of
     non-ASCII characters are escaped to LaTeX with escapeinside={(*@}{@*)}."""
@@ -361,18 +367,20 @@ def house_label(value):
 
 
 def apply_cell_options(cell, index, notices):
-    """Move the '#|' lines of a code cell into its metadata; the '#|' value wins.
+    """Move the '#|' lines of a code or markdown cell into its metadata; the '#|' value wins.
 
-    The '#|' lines may sit anywhere in the cell's leading comment block (after a %% cell
-    magic, before or after the #/##/### comment line), so the old first-comment-line
-    convention keeps working. Returns a copy of the cell without the '#|' lines, so the
+    In a code cell the '#|' lines may sit anywhere in the cell's leading comment block
+    (after a %% cell magic, before or after the #/##/### comment line), so the old
+    first-comment-line convention keeps working. In a markdown cell they must be the
+    first lines of the cell (a '#' line there is a heading). Returns a copy of the cell without the '#|' lines, so the
     listing does not show them. `label: fig-Name` (Quarto form) or `label: fig:Name` goes to
     the group its prefix names.
     """
     lines = cell.source.split('\n')
     j = 1 if lines and lines[0].startswith('%%') else 0
+    lead = '#|' if cell.cell_type == 'markdown' else '#'
     options_at = []
-    while j < len(lines) and lines[j].startswith('#'):
+    while j < len(lines) and lines[j].startswith(lead):
         if lines[j].startswith('#|'):
             options_at.append(j)
         j += 1
@@ -543,10 +551,11 @@ class Block:
 
 
 class Chapter:
-    def __init__(self, title, label, appendix=False, todos=None):
+    def __init__(self, title, label, appendix=False, todos=None, intro=False):
         self.title = title
         self.label = label
         self.appendix = appendix
+        self.intro = intro          # Chapter 1: the text before the first # heading
         self.blocks = []
         self.todos = list(todos or [])
 
@@ -567,6 +576,7 @@ class Converter:
                    .use(amsmath_plugin))
         self.labels = set()
         self.chapters = []
+        self.intro = None           # Chapter 1, made by current() or write()
         self.code_listings = []
         self.preamble_cells = []
         self.preamble = []
@@ -628,6 +638,7 @@ class Converter:
                 continue
             leading = False
             if cell.cell_type == 'markdown':
+                self.cell = cell = apply_cell_options(cell, index, self.notices)
                 self.markdown_cell(cell)
             elif cell.cell_type == 'code':
                 self.cell = cell = apply_cell_options(cell, index, self.notices)
@@ -667,13 +678,33 @@ class Converter:
         return re.sub(r'[^a-z0-9]', '', text.lower())
 
     def current(self):
-        if not self.chapters:
-            title = self.stem
-            self.chapters.append(Chapter(
-                title, self.unique_label('sec:' + camel_label(title)),
-                todos=['the notebook has content before its first # heading; '
-                       'this chapter title was taken from the notebook file name']))
+        if not self.chapters:       # before the first # heading: Chapter 1, tex/c01.tex
+            return self.introduction()
         return self.chapters[-1]
+
+    def introduction(self):
+        if self.intro is None:
+            self.labels.add('chap:overview')
+            self.intro = Chapter('Overview', 'chap:overview', intro=True)
+        return self.intro
+
+    def document_structure(self):
+        """The Document structure section that ends Chapter 1, from the chapter titles."""
+        c02 = os.path.join(self.outdir, 'c02.tex')
+        c02label = 'chap:ReferencedDocuments'
+        if os.path.isfile(c02):
+            with open(c02, encoding='utf-8') as f:
+                found = re.search(r'\\label\{([^}]*)\}', f.read())
+            c02label = found.group(1) if found else c02label
+        para = ['\\section{Document structure}\n\\label{' + self.unique_label('sec:DocumentStructure') + '}',
+                '% TODO: nb2tex.py wrote these paragraphs from the chapter titles: replace them with\n'
+                '% a "## Document structure" section at the end of the notebook text before its\n'
+                '% first # heading, one paragraph per chapter',
+                f'Chapter~\\ref{{{c02label}}} lists the references for this document.']
+        for chap in self.chapters:
+            word = 'Appendix' if chap.appendix else 'Chapter'
+            para.append(f'{word}~\\ref{{{chap.label}}} covers \\nameref{{{chap.label}}}.')
+        return Block('raw', '\n\n'.join(para))
 
     def add(self, block):
         self.current().blocks.append(block)
@@ -813,7 +844,7 @@ class Converter:
         if info in ('latex', 'tex'):
             self.add(Block('raw', body))
             return
-        self.add(Block('listing', lstlisting_block(body)))
+        self.add(Block('listing', lstlisting_block(body, TINY)))
 
     @staticmethod
     def display_math(content):
@@ -1130,7 +1161,8 @@ class Converter:
     def refer_from_previous(self, kind, label):
         """Orphan-float rule: point a preceding 'text:' sentence at the new float."""
         blocks = self.current().blocks
-        if blocks and blocks[-1].kind == 'para' and blocks[-1].text.endswith(':'):
+        if blocks and blocks[-1].kind == 'para' and blocks[-1].text.endswith(':') \
+                and f'\\ref{{{label}}}' not in blocks[-1].text:
             word = 'Table' if kind == 'table' else 'Figure'
             blocks[-1].text = blocks[-1].text[:-1] + f' ({word}~\\ref{{{label}}}):'
             blocks[-1].todos.append(f'floated {kind}; a reference to it was added to this sentence')
@@ -1330,7 +1362,7 @@ class Converter:
                 caption = caption or f'Code cell {self.cell_index}'
                 caption = latex_text(caption[0].upper() + caption[1:])
             label = label or self.unique_label(f'code:Cell{self.cell_index}')
-        opts = 'style=incellstyle'
+        opts = 'style=incellstyle,' + TINY
         if caption:
             opts += ',caption={' + caption.rstrip('.') + '}'
         if label:
@@ -1348,7 +1380,7 @@ class Converter:
             return
         caption = get_meta(cell, 'listingCaption', 'outputCaption')
         label = code_label(get_meta(cell, 'listingCaption', 'label'))
-        opts = 'style=outcellstyle'
+        opts = 'style=outcellstyle,' + TINY
         if caption:
             opts += ',caption={' + caption.rstrip('.') + '}'
             if label:
@@ -1457,7 +1489,12 @@ class Converter:
         os.makedirs(self.outdir, exist_ok=True)
         mark = GEN_MARK.format(os.path.basename(self.nbpath))
         written = []
-        for n, chap in enumerate(self.chapters, start=self.first_chapter):
+        intro = self.introduction()
+        if not any(b.kind == 'heading' and re.match(r'\\section\{Document [Ss]tructure\}', b.text)
+                   for b in intro.blocks):
+            intro.blocks.append(self.document_structure())
+        numbered = [(1, intro)] + list(enumerate(self.chapters, start=self.first_chapter))
+        for n, chap in numbered:
             path = os.path.join(self.outdir, f'c{n:02d}.tex')
             if os.path.exists(path) and not force:
                 with open(path, encoding='utf-8') as f:
@@ -1517,22 +1554,14 @@ def _first(lines, pattern):
 def write_root(conv, written, template):
     """Write <rootdir>/<notebook name>.tex from the template's report.tex, once.
 
-    An existing root is the author's: it is never overwritten, only checked for missing
-    \\include lines. Support files (class, localcommands.tex, c00.tex, c02.tex, logo) are
+    The root then is the author's: nb2tex.py never writes it again, apart from keeping its
+    \\include lines in step (sync_includes). Support files (class, localcommands.tex, c00.tex, c02.tex, logo) are
     copied from the template where the root folder lacks them. Returns (path, messages).
     """
     root = os.path.join(conv.rootdir, conv.stem + '.tex')
     tex = _relpath(conv.outdir, conv.rootdir)
     includes = [(f'{tex}/{os.path.splitext(os.path.basename(path))[0]}', chap) for path, chap in written]
     msgs = []
-    if os.path.exists(root):
-        with open(root, encoding='utf-8') as f:
-            text = f.read()
-        for inc, chap in includes:
-            if not re.search(r'^\\include\{' + re.escape(inc) + r'\}', text, re.M):
-                msgs.append(f'{os.path.basename(root)} has no \\include{{{inc}}} ({chap.title}); add it')
-        return root, msgs
-
     with open(os.path.join(template, 'report.tex'), encoding='utf-8') as f:
         lines = f.read().split('\n')
     nbdir = os.path.dirname(conv.nbpath)
@@ -1571,33 +1600,125 @@ def write_root(conv, written, template):
 
     cls = re.search(r'^\\documentclass(?:\[[^\]]*\])?\{([^}]*)\}', '\n'.join(lines), re.M).group(1)
     copied = copy_support(template, conv.rootdir, cls, bibs, msgs)
-    c02 = os.path.join(conv.rootdir, 'tex', 'c02.tex')
-    c02label = 'chap:ReferencedDocuments'
-    if os.path.isfile(c02):
-        with open(c02, encoding='utf-8') as f:
-            found = re.search(r'\\label\{([^}]*)\}', f.read())
-        c02label = found.group(1) if found else c02label
 
-    para = ['', '% TODO: nb2tex.py wrote these paragraphs from the chapter titles: replace each with',
-            '% a one-line summary of its chapter', '',
-            f'Chapter~\\ref{{{c02label}}} lists the references for this document.']
-    for inc, chap in includes:
-        word = 'Appendix' if chap.appendix else 'Chapter'
-        para += ['', f'{word}~\\ref{{{chap.label}}} covers \\nameref{{{chap.label}}}.']
-    i = _first(lines, r'\\section\{Document structure\}')
-    lines[i + 1:i + 1] = para
+    # Chapter 1 (with its Document structure section) is tex/c01.tex, not text in the root
+    i = _first(lines, r'\\chapter\{Introduction\}')
+    j = _first(lines, r'\\include\{tex/c02\}')
+    while j > i and lines[j - 1].startswith('%  chapter 2'):
+        j -= 1
+    lines[i:j] = [f'\\include{{{inc}}}' for inc, chap in includes if chap.intro]
     i = _first(lines, r'\\chapter\{<\.\.\.\.>\}')
-    lines[i:i + 1] = [f'\\include{{{inc}}}' for inc, chap in includes if not chap.appendix]
+    lines[i:i + 1] = [f'\\include{{{inc}}}' for inc, chap in includes
+                      if not chap.appendix and not chap.intro]
     apps = [f'\\include{{{inc}}}' for inc, chap in includes if chap.appendix]
     if apps:
         i = _first(lines, r'% \\prepareAppendix\{\}')
         lines[i:i + 1] = ['\\prepareAppendix{}'] + apps
     lines[2:2] = [REQUIRES, '', f'% written once by nb2tex.py from {os.path.basename(conv.nbpath)}: '
-                  'yours to edit, nb2tex.py never overwrites it', '']
+                  'yours to edit; nb2tex.py only keeps its \\include{tex/cNN} lines in step', '']
     with open(root, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(lines))
     msgs += [f'copied from the template: {c}' for c in copied]
     return root, msgs
+
+
+def sync_includes(conv, written, root):
+    """Keep the root's \\include lines in step with the chapter files of this run.
+
+    The include lines of chapter files that nb2tex.py writes from this notebook are taken
+    out and put back in order: tex/c01 where Chapter 1 was, the chapters where the first of
+    them was (or after tex/c02), the appendices after \\prepareAppendix{}. Include lines of
+    other files stay as they are. A Chapter 1 written in the root itself is removed,
+    because tex/c01.tex replaces it. Returns messages; writes the root only if it changed.
+    """
+    with open(root, encoding='utf-8') as f:
+        old = f.read()
+    lines = old.split('\n')
+    tex = _relpath(conv.outdir, conv.rootdir)
+    mark = GEN_MARK.format(os.path.basename(conv.nbpath))
+    want = [(f'{tex}/{os.path.splitext(os.path.basename(path))[0]}', chap) for path, chap in written]
+    names = {inc for inc, _ in want}
+    inc_re = re.compile(r'^\s*\\include\{([^}]*)\}')
+
+    def ours(inc):
+        if inc in names:
+            return True
+        try:
+            with open(os.path.join(conv.rootdir, inc + '.tex'), encoding='utf-8') as f:
+                return mark in f.read().split('\n')[:3]
+        except OSError:
+            return False
+
+    kept, found = [], []                    # found: (include, position in kept)
+    for line in lines:
+        m = inc_re.match(line)
+        if m and ours(m.group(1)):
+            found.append((m.group(1), len(kept)))
+        else:
+            kept.append(line)
+    msgs = []
+    pos = {inc: at for inc, at in reversed(found)}
+
+    def first(pattern, start=0):
+        return next((i for i in range(start, len(kept)) if re.match(pattern, kept[i])), None)
+
+    intro = [inc for inc, chap in want if chap.intro]
+    chapters = [inc for inc, chap in want if not chap.intro and not chap.appendix]
+    apps = [inc for inc, chap in want if chap.appendix]
+    app_at = first(r'\\prepareAppendix\{\}')
+
+    # where each group goes, as positions in `kept`; inserted from the bottom up
+    inserts = []
+    if apps:
+        if app_at is None:
+            app_at = first(r'%\s*\\prepareAppendix\{\}')
+            if app_at is not None:
+                kept[app_at] = '\\prepareAppendix{}'
+            else:
+                app_at = first(r'\\end\{document\}')
+                kept.insert(app_at, '\\prepareAppendix{}')
+        inserts.append((app_at + 1, apps))
+    c02 = first(r'\\include\{' + re.escape(tex) + r'/c02\}')
+    was_chapter = [at for inc, at in found if inc not in intro and (app_at is None or at <= app_at)]
+    if was_chapter:
+        chap_at = min(was_chapter)
+    else:
+        chap_at = c02 + 1 if c02 is not None else first(r'\\end\{document\}')
+    if chapters:
+        inserts.append((chap_at, chapters))
+    if intro:
+        at = pos.get(intro[0])
+        if at is None:                      # Chapter 1 written in the root: tex/c01 replaces it
+            start = first(r'\\chapter\{')
+            if start is not None and c02 is not None and start < c02:
+                end = c02
+                while end > start and kept[end - 1].startswith('%  chapter 2'):
+                    end -= 1
+                del kept[start:end]
+                msgs.append(f'{os.path.basename(root)}: its own Chapter 1 ({end - start} lines) is '
+                            f'removed; \\include{{{intro[0]}}} replaces it')
+                at = start
+                inserts = [(a - (end - start) if a > start else a, g) for a, g in inserts]
+            else:
+                at = first(r'\\prepareBodyLayout\{\}')
+                at = at + 1 if at is not None else (c02 if c02 is not None else chap_at)
+        inserts.append((at, intro))
+    for at, group in sorted(inserts, key=lambda t: t[0], reverse=True):
+        kept[at:at] = [f'\\include{{{inc}}}' for inc in group]
+
+    new = '\n'.join(kept)
+    if new != old:
+        had = [inc for inc, _ in found]
+        added = [inc for inc, _ in want if inc not in had]
+        stale = [inc for inc in had if inc not in names]
+        with open(root, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(new)
+        msgs += [f'{os.path.basename(root)}: added \\include{{{inc}}}' for inc in added]
+        msgs += [f'{os.path.basename(root)}: removed \\include{{{inc}}}: this run does not write '
+                 f'{inc}.tex (the file was left)' for inc in stale]
+        if not added and not stale:
+            msgs.append(f'{os.path.basename(root)}: include lines put in chapter order')
+    return msgs
 
 
 def copy_support(template, rootdir, cls, bibs, msgs):
@@ -1646,10 +1767,23 @@ def execute_notebook(path, kernel=None, timeout=1800):
     The .ipynb file is not changed: the outputs exist only in the returned copy. Files the
     cells write (plots, tables, ...) land where they would in a normal Jupyter run.
     """
+    import warnings
     import nbclient
+    import zmq
+    from jupyter_client.manager import KernelManager
+    from traitlets.config import Config
+    # On Windows, zmq needs a selector thread beside asyncio's Proactor loop; it starts one
+    # itself and works, but warns about it
+    warnings.filterwarnings('ignore', message='Proactor event loop does not implement add_reader',
+                            category=RuntimeWarning)
     nb = nbformat.read(path, as_version=4)
     kwargs = {'kernel_name': kernel} if kernel else {}
-    client = nbclient.NotebookClient(nb, timeout=timeout, **kwargs,
+    config = Config()
+    if hasattr(KernelManager, 'transport_encryption') and zmq.has('curve'):
+        # jupyter_client 8.10 and up: encrypt the kernel connection (CurveZMQ) where the
+        # kernel supports it, which also stops ipykernel 7 warning about plain-text TCP
+        config.KernelManager.transport_encryption = 'auto'
+    client = nbclient.NotebookClient(nb, timeout=timeout, config=config, **kwargs,
                                      resources={'metadata': {'path': os.path.dirname(os.path.abspath(path))}})
     try:
         client.execute()
@@ -1695,20 +1829,22 @@ def main(argv=None):
     p.add_argument('--kernel', help="kernel for --execute (default: the notebook's own)")
     p.add_argument('--timeout', type=int, default=1800, help='seconds per cell for --execute')
     p.add_argument('--root', action='store_true',
-                   help='write the root document ROOTDIR/NOTEBOOK.tex if it does not exist yet')
+                   help='write the root document ROOTDIR/NOTEBOOK.tex if it does not exist yet '
+                   '(an existing root only gets its \\include lines kept in step, as on every run)')
     p.add_argument('--template', help='house-style template folder for --root '
                    '(default: the NB2TEX_TEMPLATE environment variable)')
     p.add_argument('--build', action='store_true', help='then run pdflatex, biber, pdflatex, pdflatex')
     args = p.parse_args(argv)
 
-    template = find_template(args.template) if args.root else None
-    nb = execute_notebook(args.notebook, args.kernel, args.timeout) if args.execute else None
     conv = Converter(args.notebook, args.rootdir, args.outdir, args.picdir, args.code,
                      args.first_chapter)
+    root = os.path.join(conv.rootdir, conv.stem + '.tex')
+    template = find_template(args.template) if args.root and not os.path.exists(root) else None
+    nb = execute_notebook(args.notebook, args.kernel, args.timeout) if args.execute else None
     conv.convert(nb)
     written = conv.write(force=args.force)
     rel = lambda path: os.path.relpath(path, conv.rootdir).replace('\\', '/')
-    if conv.preamble_cells and not args.root:
+    if conv.preamble_cells and not args.root and not os.path.exists(root):
         print(f'preamble raw cells {conv.preamble_cells}: not in the chapter files; '
               '--root uses them for the root document')
     for path, chap in written:
@@ -1721,8 +1857,12 @@ def main(argv=None):
     print(f'{len(conv.images)} output images written to {rel(conv.picdir)}; {todos} TODO comments')
     for notice in dict.fromkeys(conv.notices):
         print('note:', notice)
-    root = os.path.join(conv.rootdir, conv.stem + '.tex')
-    if args.root:
+    if os.path.exists(root):
+        if args.root:
+            print(f'root     {rel(root)} exists: yours, not rewritten')
+        for msg in sync_includes(conv, written, root):
+            print('note:', msg)
+    elif args.root:
         root, msgs = write_root(conv, written, template)
         print(f'root     {rel(root)}')
         for msg in msgs:

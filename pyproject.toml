@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nb2tex"
+version = "0.1.0"
+description = "Convert a Jupyter notebook to a house-style LaTeX report"
+readme = "README.md"
+dependencies = [
+    "nbformat>=5",
+    "markdown-it-py>=2",
+    "mdit-py-plugins>=0.4",
+    "pyyaml",
+    "nbclient",
+    "ipykernel",
+]
+
+[project.scripts]
+nb2tex = "nb2tex:main"
+
+[tool.setuptools]
+py-modules = ["nb2tex"]
